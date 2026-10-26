@@ -107,6 +107,41 @@ namespace QuantLib {
         illegalLocalVolCount_ = group.results.illegalLocalVolCount;
     }
 
+    FdmBlackScholesStripResults FdBlackScholesStripEngine::results(
+        const Date& maturity,
+        const std::vector<Option::Type>& types,
+        const std::vector<Real>& strikes,
+        Exercise::Type exerciseType) const {
+        QL_REQUIRE(types.size() == strikes.size(),
+                   types.size() << " option types for "
+                   << strikes.size() << " strikes");
+        QL_REQUIRE(exerciseType == Exercise::American
+                   || exerciseType == Exercise::European,
+                   "American or European exercise required");
+
+        const GroupKey key(maturity, exerciseType);
+        Group& group = groups_[key];
+        for (Size i=0; i < types.size(); ++i)
+            add(group, OptionKey(types[i], strikes[i]));
+        if (!group.valid)
+            solve(key, group);
+
+        FdmBlackScholesStripResults out;
+        out.illegalLocalVolCount = group.results.illegalLocalVolCount;
+        out.value.reserve(types.size());
+        out.delta.reserve(types.size());
+        out.gamma.reserve(types.size());
+        out.theta.reserve(types.size());
+        for (Size i=0; i < types.size(); ++i) {
+            const Size j = group.index.at(OptionKey(types[i], strikes[i]));
+            out.value.push_back(group.results.value[j]);
+            out.delta.push_back(group.results.delta[j]);
+            out.gamma.push_back(group.results.gamma[j]);
+            out.theta.push_back(group.results.theta[j]);
+        }
+        return out;
+    }
+
     void FdBlackScholesStripEngine::calculate() const {
         const ext::shared_ptr<PlainVanillaPayoff> payoff =
             ext::dynamic_pointer_cast<PlainVanillaPayoff>(arguments_.payoff);

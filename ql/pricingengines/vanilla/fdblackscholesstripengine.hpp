@@ -83,6 +83,18 @@ namespace QuantLib {
                      const std::vector<Real>& strikes,
                      Exercise::Type exerciseType = Exercise::American);
 
+        //! values and native greeks of options of one (maturity, exercise) group, in the order given
+        /*! Each option joins its group as calculate() would add it (the group
+            is then solved again if it was not declared), and the group is
+            solved if invalid; the results are the ones calculate() reads.
+            Lets a caller price a whole declared expiry without one
+            VanillaOption per strike. */
+        FdmBlackScholesStripResults results(
+            const Date& maturity,
+            const std::vector<Option::Type>& types,
+            const std::vector<Real>& strikes,
+            Exercise::Type exerciseType = Exercise::American) const;
+
         void calculate() const override;
         void update() override;
 
