@@ -28,7 +28,6 @@
 #include <ql/utilities/dataformatters.hpp>
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <set>
 #include <sstream>
 
@@ -223,22 +222,20 @@ namespace QuantLib {
                                                  << " runs past QuantLib's last date "
                                                  << Date::maxDate());
         Date end = reference_ + static_cast<Integer>(cfg.curveYears * 365.25);
+        days_.reserve(static_cast<Size>(end - reference_) + 1);
         for (Date d = reference_; d <= end; ++d)
             days_.push_back(d);
+        bdays_.reserve(days_.size());
         for (const Date& d : days_)
             if (calendar_.isBusinessDay(d))
                 bdays_.push_back(d);
-        {
-            std::map<Date, Size> bidx;
-            for (Size i = 0; i < bdays_.size(); ++i)
-                bidx[bdays_[i]] = i;
-            Size last = 0;
-            for (const Date& d : days_) {
-                auto it = bidx.find(d);
-                if (it != bidx.end())
-                    last = it->second;
-                calToB_.push_back(last);
-            }
+        // Each calendar day reads the latest business day on or before it (the
+        // first one before any): both lists are ascending, so one merge pass.
+        calToB_.reserve(days_.size());
+        for (Size k = 0, b = 0, last = 0; k < days_.size(); ++k) {
+            if (b < bdays_.size() && bdays_[b] == days_[k])
+                last = b++;
+            calToB_.push_back(last);
         }
 
         // A decision moves the next business day's fixing.
@@ -291,58 +288,19 @@ namespace QuantLib {
         for (Size j = 1; j < nSpline; ++j)
             names_.push_back("spline:" + std::to_string(j));
 
-        // Rate rows.
+        // Rate rows. Each business day's row is accumulated in a dense scratch
+        // row, term by term in a fixed order, and kept as its nonzero entries in
+        // column order: a 150y curve has ~38k rows, too many for a map each.
         Size nb = bdays_.size();
-        std::vector<std::map<Size, Real> > sofr(nb), effr(nb);
+        Size nCols = spline_.second;
         std::vector<Real> kd;
         for (const Date& d : knotDates)
             kd.push_back(static_cast<Real>(d - reference_));
         Size sLast = spread_.second - 1;
-        for (Size i = 0; i < nb; ++i) {
-            const Date& b = bdays_[i];
-            Real tb = (b - reference_) / 365.0;
-            if (tb < ts) {
-                sofr[i][0] += 1.0;
-                effr[i][0] += 1.0;
-                for (Size k = 0; k < nMoves; ++k)
-                    if (b >= effective_[k]) {
-                        sofr[i][moves_.first + k] += 1.0;
-                        effr[i][moves_.first + k] += 1.0;
-                    }
-                // Spread: hat functions between knots (day counts).
-                Real bd = static_cast<Real>(b - reference_);
-                Size j = std::upper_bound(kd.begin(), kd.end(), bd) - kd.begin();
-                j = (j == 0) ? 0 : j - 1;
-                std::vector<std::pair<Size, Real> > w;
-                if (j + 1 < kd.size()) {
-                    Real theta = (bd - kd[j]) / (kd[j + 1] - kd[j]);
-                    w = {{j, 1.0 - theta}, {j + 1, theta}};
-                } else {
-                    w = {{kd.size() - 1, 1.0}};
-                }
-                for (const auto& kw : w) {
-                    if (!withEffr_ && kw.first == 0)
-                        continue;  // spread at today fixed at zero
-                    Size col = spread_.first + kw.first - (withEffr_ ? 0 : 1);
-                    sofr[i][col] += kw.second;
-                }
-            } else {
-                Real tc = std::min(std::max(tb, ts), static_cast<Real>(cfg.curveYears) - 1e-9);
-                std::vector<Real> B = bsplineBasis(t, 3, tc);
-                for (auto* rows : {&sofr, &effr}) {
-                    auto& row = (*rows)[i];
-                    row[0] += B[0];
-                    for (Size k = 0; k < nMoves; ++k)
-                        row[moves_.first + k] += B[0];
-                    row[sLast] += B[0];
-                    for (Size j = 1; j < nSpline; ++j)
-                        row[spline_.first + j - 1] = B[j];
-                }
-                // EFFR beyond the switch: the SOFR tail less the final spread.
-                effr[i][sLast] -= 1.0;
-            }
-        }
-        // Turns only inside the step region.
+
+        // Turns only inside the step region: each row's turn terms, added to
+        // the SOFR row after its own terms.
+        std::vector<std::vector<std::pair<Size, Real> > > turnTerms(nb);
         for (Size i = 0; i + 1 < nb; ++i) {
             const Date& b = bdays_[i];
             if (b < switch_ && bdays_[i + 1].month() != b.month()) {
@@ -352,19 +310,69 @@ namespace QuantLib {
                                                     0;
                 for (Size off = 0; off < cfg.turnShape.size(); ++off)
                     if (i + off < nb)
-                        sofr[i + off][turns_.first + kind] += cfg.turnShape[off];
+                        turnTerms[i + off].emplace_back(turns_.first + kind, cfg.turnShape[off]);
             }
         }
-        auto toRows = [](const std::vector<std::map<Size, Real> >& maps) {
-            std::vector<Row> rows(maps.size());
-            for (Size i = 0; i < maps.size(); ++i)
-                for (const auto& cv : maps[i])
-                    if (cv.second != 0.0)
-                        rows[i].emplace_back(cv.first, cv.second);
-            return rows;
+
+        std::vector<Real> sofr(nCols, 0.0), effr(nCols, 0.0);
+        auto keep = [nCols](std::vector<Real>& acc, Row& row) {
+            for (Size c = 0; c < nCols; ++c) {
+                if (acc[c] != 0.0)
+                    row.emplace_back(c, acc[c]);
+                acc[c] = 0.0;
+            }
         };
-        sofrRows_ = toRows(sofr);
-        effrRows_ = toRows(effr);
+        sofrRows_.resize(nb);
+        effrRows_.resize(nb);
+        for (Size i = 0; i < nb; ++i) {
+            const Date& b = bdays_[i];
+            Real tb = (b - reference_) / 365.0;
+            if (tb < ts) {
+                sofr[0] += 1.0;
+                effr[0] += 1.0;
+                for (Size k = 0; k < nMoves; ++k)
+                    if (b >= effective_[k]) {
+                        sofr[moves_.first + k] += 1.0;
+                        effr[moves_.first + k] += 1.0;
+                    }
+                // Spread: hat functions between knots (day counts).
+                Real bd = static_cast<Real>(b - reference_);
+                Size j = std::upper_bound(kd.begin(), kd.end(), bd) - kd.begin();
+                j = (j == 0) ? 0 : j - 1;
+                std::pair<Size, Real> w[2];
+                Size nw = 0;
+                if (j + 1 < kd.size()) {
+                    Real theta = (bd - kd[j]) / (kd[j + 1] - kd[j]);
+                    w[nw++] = {j, 1.0 - theta};
+                    w[nw++] = {j + 1, theta};
+                } else {
+                    w[nw++] = {kd.size() - 1, 1.0};
+                }
+                for (Size q = 0; q < nw; ++q) {
+                    if (!withEffr_ && w[q].first == 0)
+                        continue;  // spread at today fixed at zero
+                    Size col = spread_.first + w[q].first - (withEffr_ ? 0 : 1);
+                    sofr[col] += w[q].second;
+                }
+            } else {
+                Real tc = std::min(std::max(tb, ts), static_cast<Real>(cfg.curveYears) - 1e-9);
+                std::vector<Real> B = bsplineBasis(t, 3, tc);
+                for (auto* row : {&sofr, &effr}) {
+                    (*row)[0] += B[0];
+                    for (Size k = 0; k < nMoves; ++k)
+                        (*row)[moves_.first + k] += B[0];
+                    (*row)[sLast] += B[0];
+                    for (Size j = 1; j < nSpline; ++j)
+                        (*row)[spline_.first + j - 1] = B[j];
+                }
+                // EFFR beyond the switch: the SOFR tail less the final spread.
+                effr[sLast] -= 1.0;
+            }
+            for (const auto& term : turnTerms[i])
+                sofr[term.first] += term.second;
+            keep(sofr, sofrRows_[i]);
+            keep(effr, effrRows_[i]);
+        }
 
         // Fixed jumps: constants on the SOFR path inside the step region.
         QL_REQUIRE(cfg.jumpDates.size() == cfg.jumpBp.size(),
