@@ -123,6 +123,13 @@ namespace QuantLib {
 
         static ext::shared_ptr<StochasticProcess1D>
         extractProcess(const ext::shared_ptr<OneFactorAffineModel>& model);
+
+        //! Re-reads the state processes and initial values from the models.
+        /*! A model hands out new dynamics when its parameters change
+            (calibration, setParams, a term-structure relink), so these
+            copies are refreshed on every notification.
+        */
+        void refreshStateProcesses();
     };
 
 }

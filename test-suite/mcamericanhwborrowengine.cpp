@@ -19,6 +19,7 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/math/comparison.hpp>
 #include <ql/instruments/vanillaoption.hpp>
 #include <ql/pricingengines/vanilla/mcamericanhwborrowengine.hpp>
 #include <ql/pricingengines/vanilla/fdblackscholesvanillaengine.hpp>
@@ -383,6 +384,64 @@ BOOST_AUTO_TEST_CASE(testConvexityBiasMonotonicity) {
     Real piA = prices[4] - prices[0];
     BOOST_TEST_MESSAGE("  Convexity bias (sigma_r=5%): " << piA);
     BOOST_CHECK(piA > 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(testProcessFollowsModelChanges) {
+    BOOST_TEST_MESSAGE("Testing the HW-borrow process follows recalibrated "
+                       "and relinked short-rate models...");
+
+    DayCounter dc = Actual365Fixed();
+    Date today(15, January, 2025);
+    Settings::instance().evaluationDate() = today;
+
+    Handle<Quote> spot(ext::make_shared<SimpleQuote>(100.0));
+    Handle<BlackVolTermStructure> volSurface(
+        ext::make_shared<BlackConstantVol>(today, NullCalendar(), 0.25, dc));
+    RelinkableHandle<YieldTermStructure> rateTS(
+        ext::make_shared<FlatForward>(today, 0.04, dc));
+    Handle<YieldTermStructure> borrowTS(
+        ext::make_shared<FlatForward>(today, 0.005, dc));
+
+    auto rateModel = ext::make_shared<HullWhite>(rateTS, 0.03, 0.01);
+    auto borrowModel = ext::make_shared<HullWhite>(borrowTS, 0.50, 0.02);
+    Handle<Quote> corr(ext::make_shared<SimpleQuote>(0.0));
+
+    auto makeProcess = [&]() {
+        return ext::make_shared<BlackScholesHWBorrowProcess>(
+            spot, volSurface, rateModel, borrowModel, corr, corr, corr);
+    };
+    auto process = makeProcess();
+    Flag flag;
+    flag.registerWith(process);
+
+    // A process built now from the same models is the reference.
+    auto checkAgainstFresh = [&](const std::string& what) {
+        auto fresh = makeProcess();
+        for (Time t : {0.25, 1.0}) {
+            auto p = process->rateOUParams(t, 0.25);
+            auto q = fresh->rateOUParams(t, 0.25);
+            BOOST_CHECK_MESSAGE(close_enough(p.decay, q.decay)
+                                    && close_enough(p.volstep, q.volstep),
+                                what << ": stale rate OU parameters at t=" << t);
+            BOOST_CHECK_MESSAGE(std::fabs(process->rateAlpha(t) - fresh->rateAlpha(t)) < 1e-12,
+                                what << ": stale rate alpha at t=" << t << ": "
+                                     << process->rateAlpha(t) << " vs "
+                                     << fresh->rateAlpha(t));
+        }
+    };
+
+    Array params = rateModel->params();
+    BOOST_REQUIRE(params.size() == 2);
+    params[0] = 0.10;  // a
+    params[1] = 0.02;  // sigma
+    rateModel->setParams(params);
+    BOOST_CHECK_MESSAGE(flag.isUp(), "setParams on the rate model did not notify the process");
+    checkAgainstFresh("after setParams");
+
+    flag.lower();
+    rateTS.linkTo(ext::make_shared<FlatForward>(today, 0.06, dc));
+    BOOST_CHECK_MESSAGE(flag.isUp(), "relinking the rate curve did not notify the process");
+    checkAgainstFresh("after relinking the rate curve");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

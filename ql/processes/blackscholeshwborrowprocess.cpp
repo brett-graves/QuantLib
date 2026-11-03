@@ -48,6 +48,18 @@ namespace QuantLib {
           corrRB_(std::move(corrRB)),
           choleskyValid_(false)
     {
+        refreshStateProcesses();
+
+        registerWith(spot_);
+        registerWith(volSurface_);
+        registerWith(rateModel_);
+        registerWith(borrowModel_);
+        registerWith(corrSR_);
+        registerWith(corrSB_);
+        registerWith(corrRB_);
+    }
+
+    void BlackScholesHWBorrowProcess::refreshStateProcesses() {
         rateStateProcess_ = extractProcess(rateModel_);
         borrowStateProcess_ = extractProcess(borrowModel_);
         rateX0_ = rateStateProcess_->x0();
@@ -58,15 +70,10 @@ namespace QuantLib {
         auto borrowOFM = ext::dynamic_pointer_cast<OneFactorModel>(borrowModel_);
         rateR0_ = rateOFM->dynamics()->shortRate(0.0, rateX0_);
         borrowR0_ = borrowOFM->dynamics()->shortRate(0.0, borrowX0_);
-
-        registerWith(spot_);
-        registerWith(volSurface_);
-        registerWith(corrSR_);
-        registerWith(corrSB_);
-        registerWith(corrRB_);
     }
 
     void BlackScholesHWBorrowProcess::update() {
+        refreshStateProcesses();
         choleskyValid_ = false;
         StochasticProcess::update();
     }
