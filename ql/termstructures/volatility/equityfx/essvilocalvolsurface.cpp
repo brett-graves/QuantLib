@@ -34,6 +34,7 @@ namespace QuantLib {
           dividendYield_(std::move(dividendYield)),
           spot_(std::move(spot))
     {
+        registerWith(essviSurface_);
         registerWith(riskFreeRate_);
         registerWith(dividendYield_);
         registerWith(spot_);

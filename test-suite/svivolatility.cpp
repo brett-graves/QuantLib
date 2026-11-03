@@ -526,6 +526,34 @@ BOOST_AUTO_TEST_CASE(testEssviStrikeDerivatives) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(testEssviLocalVolObservesItsSurface) {
+
+    BOOST_TEST_MESSAGE("Testing eSSVI local vol is notified by the surface it wraps...");
+
+    DayCounter dc = Actual365Fixed();
+    Date refDate(15, January, 2026);
+    Settings::instance().evaluationDate() = refDate;
+
+    // The surface and the local vol are given different spot quotes, so a
+    // change reaches the local vol only through the surface.
+    auto surfaceSpot = ext::make_shared<SimpleQuote>(100.0);
+    Handle<Quote> localSpot(ext::make_shared<SimpleQuote>(100.0));
+    Handle<YieldTermStructure> rfH(ext::make_shared<FlatForward>(refDate, 0.03, dc));
+    Handle<YieldTermStructure> divH(ext::make_shared<FlatForward>(refDate, 0.01, dc));
+
+    std::vector<Date> dates = {refDate + Period(6, Months), refDate + Period(1, Years)};
+    auto essviSurface = ext::make_shared<EssviVolatilityTermStructure>(
+        refDate, dates, std::vector<Real>{0.02, 0.04}, std::vector<Real>{-0.3, -0.3},
+        std::vector<Real>{0.04, 0.06}, Handle<Quote>(surfaceSpot), rfH, divH, dc);
+    auto lv = ext::make_shared<EssviLocalVolSurface>(essviSurface, rfH, divH, localSpot);
+
+    Flag flag;
+    flag.registerWith(lv);
+    surfaceSpot->setValue(105.0);
+
+    BOOST_CHECK_MESSAGE(flag.isUp(), "a change in the wrapped surface did not notify the local vol");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
