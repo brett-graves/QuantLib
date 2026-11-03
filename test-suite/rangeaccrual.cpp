@@ -19,6 +19,9 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/time/daycounters/actual365fixed.hpp>
+#include <ql/termstructures/yield/flatforward.hpp>
+#include <ql/instruments/rangeaccrualswap.hpp>
 #include <ql/indexes/swap/euriborswap.hpp>
 #include <ql/indexes/ibor/euribor.hpp>
 #include <ql/termstructures/yield/zerocurve.hpp>
@@ -742,6 +745,41 @@ BOOST_AUTO_TEST_CASE(testPriceMonotonicityWithRespectToUpperStrike) {
         }
     }
 }
+BOOST_AUTO_TEST_CASE(testRangeAccrualSwapObservesItsIndex) {
+
+    BOOST_TEST_MESSAGE("Testing a range-accrual swap is notified by its observation index...");
+
+    Date today(15, January, 2026);
+    Settings::instance().evaluationDate() = today;
+    DayCounter dc = Actual365Fixed();
+
+    RelinkableHandle<YieldTermStructure> forwarding(
+        ext::make_shared<FlatForward>(today, 0.03, dc));
+    auto index = ext::make_shared<EuriborSwapIsdaFixA>(Period(5, Years), forwarding);
+
+    Schedule schedule = MakeSchedule()
+                            .from(today)
+                            .to(today + Period(2, Years))
+                            .withTenor(Period(1, Years))
+                            .withCalendar(TARGET())
+                            .forwards();
+    Size n = schedule.size() - 1;
+
+    auto swap = ext::make_shared<RangeAccrualSwap>(
+        Swap::Payer, std::vector<Real>(n, 100.0), schedule, std::vector<Real>(n, 0.02), dc,
+        std::vector<Real>(n, 100.0), schedule, index, Period(1, Months),
+        std::vector<Real>(n, 1.0), std::vector<Spread>(n, 0.0), std::vector<Rate>(n, 0.01),
+        std::vector<Rate>(n, 0.05), dc);
+    swap->alwaysForwardNotifications();
+    Flag flag;
+    flag.registerWith(swap);
+
+    forwarding.linkTo(ext::make_shared<FlatForward>(today, 0.04, dc));
+
+    BOOST_CHECK_MESSAGE(flag.isUp(),
+                        "relinking the observation index's curve did not notify the swap");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()

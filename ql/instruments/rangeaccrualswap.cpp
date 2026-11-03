@@ -63,6 +63,10 @@ namespace QuantLib {
       finalCapitalExchange_(finalCapitalExchange) {
 
         init();
+        // The range-accrual leg is a placeholder; its value comes from the
+        // observation index (fixings and forecast curve), so a change there
+        // has to invalidate the NPV.
+        registerWith(observationIndex_);
     }
 
     void RangeAccrualSwap::init() {
