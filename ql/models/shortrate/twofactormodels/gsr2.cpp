@@ -187,6 +187,19 @@ namespace QuantLib {
                 QL_REQUIRE(rhoSteptimes_[i] > rhoSteptimes_[i - 1],
                            "correlation steptimes must be strictly increasing");
         }
+
+        // The processes hold their own copy of the step times; refresh it as
+        // Gsr::updateTimes does, or they keep the times of the old reference date.
+        if (rateStateProcess_ != nullptr) {
+            auto rp = ext::static_pointer_cast<GsrProcess>(rateStateProcess_);
+            rp->flushCache();
+            rp->setTimes(rateVolsteptimesArray_);
+        }
+        if (spreadStateProcess_ != nullptr) {
+            auto sp = ext::static_pointer_cast<GsrProcess>(spreadStateProcess_);
+            sp->flushCache();
+            sp->setTimes(spreadVolsteptimesArray_);
+        }
     }
 
     void Gsr2::generateArguments() {

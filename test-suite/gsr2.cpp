@@ -697,6 +697,46 @@ BOOST_AUTO_TEST_CASE(testSplineIntegratorMatchesCubicInterpolation) {
 }
 
 
+BOOST_AUTO_TEST_CASE(testGsr2StepTimesFollowEvaluationDate) {
+
+    BOOST_TEST_MESSAGE("Testing Gsr2 step times follow a moved evaluation date...");
+
+    // The curves float with the evaluation date, so moving it moves every
+    // step time; the model's processes must pick the new times up, or the
+    // state variances read the old step dates while the curve reads the new.
+    Date today(15, January, 2026);
+    Settings::instance().evaluationDate() = today;
+
+    auto rateCurve = Handle<YieldTermStructure>(
+        ext::make_shared<FlatForward>(0, NullCalendar(), 0.04, Actual360()));
+    auto spreadCurve = Handle<YieldTermStructure>(
+        ext::make_shared<FlatForward>(0, NullCalendar(), 0.01, Actual360()));
+    std::vector<Date> steps = {today + Period(2, Years)};
+
+    auto makeModel = [&]() {
+        return ext::make_shared<Gsr2>(
+            rateCurve, spreadCurve,
+            steps, std::vector<Real>{0.008, 0.016}, 0.05,
+            steps, std::vector<Real>{0.005, 0.010}, 0.10,
+            -0.3);
+    };
+
+    auto model = makeModel();
+    model->discountZerobond(5.0, 1.0, 1.5, -1.0);  // calculated at today
+
+    Settings::instance().evaluationDate() = today + Period(1, Years);
+    auto fresh = makeModel();
+
+    for (Real T : {2.0, 5.0}) {
+        for (Real t : {0.5, 1.5}) {
+            BOOST_CHECK_CLOSE(model->discountZerobond(T, t, 1.5, -1.0),
+                              fresh->discountZerobond(T, t, 1.5, -1.0), 1e-10);
+            BOOST_CHECK_CLOSE(model->forecastZerobond(T, t, 1.5),
+                              fresh->forecastZerobond(T, t, 1.5), 1e-10);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE_END()
