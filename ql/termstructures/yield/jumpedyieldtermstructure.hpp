@@ -30,7 +30,12 @@ namespace QuantLib {
         The base curve's forwards are preserved exactly between jumps.
 
         \note This term structure remains linked to the base — any
-              changes in the base are reflected here.
+              changes in the base are reflected here.  Its reference
+              date is the base's; jump times are measured from the
+              base's reference date at construction, so if the base
+              moves (for instance, it is relinked to a later curve) the
+              jumps stay on their dates and those on or before the new
+              reference date no longer apply.
 
         \ingroup yieldtermstructures
     */
@@ -49,6 +54,7 @@ namespace QuantLib {
 
         //! \name YieldTermStructure interface
         //@{
+        const Date& referenceDate() const override;
         DayCounter dayCounter() const override;
         Calendar calendar() const override;
         Natural settlementDays() const override;
@@ -59,7 +65,12 @@ namespace QuantLib {
         DiscountFactor discountImpl(Time) const override;
 
       private:
+        Time jumpTime(Time t) const;
+        DiscountFactor cumulativeFactor(Time jumpTime) const;
+
         Handle<YieldTermStructure> base_;
+        // The base's reference date the jump times are measured from.
+        Date jumpReferenceDate_;
         std::vector<Time> jumpTimes_;
         // Cumulative product of jump factors: cumFactors_[i] =
         // prod(jumpFactors_[0..i]).  Used for O(log n) lookup.
@@ -73,8 +84,8 @@ namespace QuantLib {
         Handle<YieldTermStructure> baseHandle,
         std::vector<Time> jumpTimes,
         std::vector<DiscountFactor> jumpFactors)
-    : YieldTermStructure(baseHandle->referenceDate()),
-      base_(std::move(baseHandle)),
+    : base_(std::move(baseHandle)),
+      jumpReferenceDate_(base_->referenceDate()),
       jumpTimes_(std::move(jumpTimes))
     {
         QL_REQUIRE(jumpTimes_.size() == jumpFactors.size(),
@@ -93,6 +104,10 @@ namespace QuantLib {
         registerWith(base_);
     }
 
+    inline const Date& JumpedYieldTermStructure::referenceDate() const {
+        return base_->referenceDate();
+    }
+
     inline DayCounter JumpedYieldTermStructure::dayCounter() const {
         return base_->dayCounter();
     }
@@ -109,14 +124,27 @@ namespace QuantLib {
         return base_->maxDate();
     }
 
+    inline Time JumpedYieldTermStructure::jumpTime(Time t) const {
+        const Date& reference = base_->referenceDate();
+        if (reference == jumpReferenceDate_)
+            return t;
+        return t + base_->dayCounter().yearFraction(jumpReferenceDate_, reference);
+    }
+
+    inline DiscountFactor JumpedYieldTermStructure::cumulativeFactor(Time jumpTime) const {
+        // Product of the factors of all jumps at or before jumpTime.
+        // jumpTimes_ is sorted; upper_bound gives first element > jumpTime.
+        auto it = std::upper_bound(jumpTimes_.begin(), jumpTimes_.end(), jumpTime);
+        if (it == jumpTimes_.begin())
+            return 1.0;
+        return cumFactors_[std::distance(jumpTimes_.begin(), it) - 1];
+    }
+
     inline DiscountFactor JumpedYieldTermStructure::discountImpl(Time t) const {
-        // Find the cumulative jump factor for all jumps at or before t.
-        // jumpTimes_ is sorted; upper_bound gives first element > t.
-        auto it = std::upper_bound(jumpTimes_.begin(), jumpTimes_.end(), t);
-        DiscountFactor jumpFactor = 1.0;
-        if (it != jumpTimes_.begin()) {
-            jumpFactor = cumFactors_[std::distance(jumpTimes_.begin(), it) - 1];
-        }
+        DiscountFactor jumpFactor = cumulativeFactor(jumpTime(t));
+        if (base_->referenceDate() != jumpReferenceDate_)
+            // Jumps on or before the current reference date are in the past.
+            jumpFactor /= cumulativeFactor(jumpTime(0.0));
         return base_->discount(t, true) * jumpFactor;
     }
 

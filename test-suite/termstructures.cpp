@@ -19,6 +19,8 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/time/daycounters/actual365fixed.hpp>
+#include <ql/termstructures/yield/jumpedyieldtermstructure.hpp>
 #include <ql/termstructures/yield/compositezeroyieldstructure.hpp>
 #include <ql/termstructures/yield/ratehelpers.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
@@ -620,6 +622,39 @@ BOOST_AUTO_TEST_CASE(testNullTimeToReference) {
                     << std::fixed << std::setprecision(10)
                     << "    calculated: " << calculated << "\n"
                     << "    expected:   " << expected);
+}
+
+BOOST_AUTO_TEST_CASE(testJumpedCurveFollowsMovedBase) {
+    BOOST_TEST_MESSAGE("Testing a jumped curve keeps its jumps on their dates "
+                       "when its base moves...");
+
+    DayCounter dc = Actual365Fixed();
+    Date d0(15, January, 2026);
+    Settings::instance().evaluationDate() = d0;
+    Date exDate = d0 + 180;
+    Real q = 0.02;
+
+    RelinkableHandle<YieldTermStructure> base(ext::make_shared<FlatForward>(d0, 0.04, dc));
+    JumpedYieldTermStructure jumped(base, {dc.yearFraction(d0, exDate)}, {1.0 - q});
+    jumped.enableExtrapolation();
+
+    BOOST_CHECK_CLOSE(jumped.discount(exDate + 1), base->discount(exDate + 1) * (1.0 - q),
+                      1e-12);
+
+    // A later base: same reference date, and the jump still on the ex-date.
+    Date d1 = d0 + 90;
+    base.linkTo(ext::make_shared<FlatForward>(d1, 0.04, dc));
+    BOOST_CHECK(jumped.referenceDate() == d1);
+    BOOST_CHECK_CLOSE(jumped.discount(d1 + 30), base->discount(d1 + 30), 1e-12);
+    BOOST_CHECK_CLOSE(jumped.discount(exDate - 1), base->discount(exDate - 1), 1e-12);
+    BOOST_CHECK_CLOSE(jumped.discount(exDate + 1), base->discount(exDate + 1) * (1.0 - q),
+                      1e-12);
+
+    // A base past the ex-date leaves the dividend behind.
+    Date d2 = exDate + 10;
+    base.linkTo(ext::make_shared<FlatForward>(d2, 0.04, dc));
+    BOOST_CHECK_CLOSE(jumped.discount(d2), 1.0, 1e-12);
+    BOOST_CHECK_CLOSE(jumped.discount(d2 + 100), base->discount(d2 + 100), 1e-12);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
