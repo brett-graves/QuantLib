@@ -100,12 +100,15 @@ namespace QuantLib {
             r.obsTime = yts->timeFromReference(obsDates[j]);
             Time settlementTime = yts->timeFromReference(settlement);
 
-            // Past observation — deterministic
+            // Past observation — deterministic, classified against this
+            // coupon's own triggers.
             if (r.obsTime <= settlementTime + QL_EPSILON) {
                 r.fixedObs = true;
                 r.fixedRate = model_->swapRate(
                     obsDates[j], tenor, settlement, 0.0,
                     arguments_.observationIndex);
+                r.alwaysIn = r.fixedRate >= lower && r.fixedRate <= upper;
+                r.alwaysOut = !r.alwaysIn;
                 continue;
             }
 
@@ -165,13 +168,7 @@ namespace QuantLib {
         const Time refTime,
         const Real y) const {
 
-        // Past observation
-        if (root.fixedObs)
-            return (root.fixedRate >= arguments_.lowerTriggers[0] &&
-                    root.fixedRate <= arguments_.upperTriggers[0])
-                       ? 1.0
-                       : 0.0;
-
+        // Past observations are resolved in precomputeRoots.
         if (root.alwaysOut)
             return 0.0;
         if (root.alwaysIn)

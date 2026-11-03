@@ -19,6 +19,10 @@
 
 #include "toplevelfixture.hpp"
 #include "utilities.hpp"
+#include <ql/exercise.hpp>
+#include <ql/models/shortrate/onefactormodels/gsr.hpp>
+#include <ql/pricingengines/swap/gaussian1dcallablerangeaccrualengine.hpp>
+#include <ql/instruments/callablerangeaccrualswap.hpp>
 #include <ql/time/daycounters/actual365fixed.hpp>
 #include <ql/termstructures/yield/flatforward.hpp>
 #include <ql/instruments/rangeaccrualswap.hpp>
@@ -778,6 +782,61 @@ BOOST_AUTO_TEST_CASE(testRangeAccrualSwapObservesItsIndex) {
 
     BOOST_CHECK_MESSAGE(flag.isUp(),
                         "relinking the observation index's curve did not notify the swap");
+}
+
+BOOST_AUTO_TEST_CASE(testCallableRangeAccrualUsesEachCouponsTriggers) {
+
+    BOOST_TEST_MESSAGE("Testing the callable range-accrual engine reads each coupon's "
+                       "own triggers for an observation already fixed...");
+
+    // Valued on the first day of the second coupon: that coupon's first
+    // observation is today, so it is fixed, and it must be classified
+    // against the second coupon's range, not the first coupon's.  The first
+    // coupon is wholly in the past, so its triggers cannot move the price.
+    DayCounter dc = Actual365Fixed();
+    Date start(15, January, 2025);
+    Schedule schedule = MakeSchedule()
+                            .from(start)
+                            .to(start + Period(4, Years))
+                            .withTenor(Period(1, Years))
+                            .withCalendar(TARGET())
+                            .forwards();
+    Date today = schedule.date(1);
+    Settings::instance().evaluationDate() = today;
+
+    Handle<YieldTermStructure> curve(ext::make_shared<FlatForward>(today, 0.03, dc));
+    auto index = ext::make_shared<EuriborSwapIsdaFixA>(Period(5, Years), curve);
+    // The first coupon's weekly observations are all past fixings.
+    for (Date d = start; d < today; ++d)
+        if (index->isValidFixingDate(d))
+            index->addFixing(d, 0.03);
+    auto model = ext::make_shared<Gsr>(curve, std::vector<Date>{}, std::vector<Real>{0.01},
+                                       0.01);
+    auto engine = ext::make_shared<Gaussian1dCallableRangeAccrualEngine>(model, 32);
+
+    Size n = schedule.size() - 1;
+    std::vector<Date> callDates(schedule.dates().begin() + 2, schedule.dates().end() - 1);
+
+    auto price = [&](Rate firstLower, Rate firstUpper) {
+        std::vector<Rate> lower(n, 0.02), upper(n, 0.04);
+        lower[0] = firstLower;
+        upper[0] = firstUpper;
+        auto swap = ext::make_shared<RangeAccrualSwap>(
+            Swap::Payer, std::vector<Real>(n, 100.0), schedule, std::vector<Real>(n, 0.02), dc,
+            std::vector<Real>(n, 100.0), schedule, index, Period(1, Weeks),
+            std::vector<Real>(n, 0.05), std::vector<Spread>(n, 0.0), lower, upper, dc);
+        CallableRangeAccrualSwap callable(swap,
+                                          ext::make_shared<BermudanExercise>(callDates));
+        callable.setPricingEngine(engine);
+        return callable.NPV();
+    };
+
+    // Today's 5y rate is about 3%: inside [2%, 4%], outside [5%, 6%].
+    Real sameRange = price(0.02, 0.04);
+    Real otherRange = price(0.05, 0.06);
+    BOOST_CHECK_MESSAGE(std::fabs(sameRange - otherRange) < 1e-10,
+                        "the first coupon's triggers moved the price: " << sameRange
+                            << " vs " << otherRange);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
