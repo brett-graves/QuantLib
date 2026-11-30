@@ -30,6 +30,7 @@
 #include <ql/termstructures/yield/discountcurve.hpp>
 #include <ql/termstructures/yield/ratehelpers.hpp>
 #include <ql/time/calendar.hpp>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -129,7 +130,8 @@ namespace QuantLib {
         const Date& switchDate() const { return switch_; }
         const std::vector<Date>& meetingDecisions() const { return decisions_; }
         const std::vector<Date>& meetingEffectiveDates() const { return effective_; }
-        const std::vector<Date>& businessDays() const { return bdays_; }
+        //! the curve's business days (built from the calendar mask on first use)
+        const std::vector<Date>& businessDays() const;
         const std::vector<Date>& nodeDates() const { return nodeDates_; }
         const std::vector<Date>& spreadKnots() const { return spreadKnots_; }
         const FomcStepCurveConfig& config() const { return config_; }
@@ -154,42 +156,51 @@ namespace QuantLib {
         Array initialGuess(Real overnightBp) const;
 
       private:
-        /* Sparse rate rows, one per business day, stored compressed (CSR):
-           row i's entries are cols[start[i]..start[i+1]) and the matching
-           vals, in column order. A 150y curve has ~38k rows of ~4 entries,
-           so one heap vector per row would cost several times the data. */
-        struct SparseRows {
-            std::vector<std::uint32_t> start = {0};
-            std::vector<std::uint16_t> cols;
-            std::vector<Real> vals;
-            void append(const std::vector<Real>& dense);
-            bool sameRow(Size i, Size j) const;
-        };
-        //! calls f(column, weight) for row b's entries in column order
+        /* Nothing is stored per day. A business day's rate row (its nonzero
+           parameter weights, in column order) is generated when needed from
+           the event lists below: the level, the moves in effect, the two
+           spread hats, the turn terms, or in the tail the spline basis. The
+           tail's rates are evaluated per knot interval as one cubic in time
+           (tailPoly_), its rows only where a Jacobian needs them. */
+        typedef std::vector<std::pair<Size, Real> > Row;
+        //! row of business day b (date d) for SOFR or EFFR, in column order
+        void rowAt(Size b, const Date& d, bool effr, Row& out) const;
+        //! turn terms (column, weight) on business day b, ascending column
+        void turnTermsAt(Size b, Row& out) const;
+        //! spread-hat (column, weight) terms on day d, at most two, ascending
+        Size spreadTermsAt(const Date& d, std::pair<Size, Real>* out) const;
+        //! the four nonzero tail basis values at tc in tail interval iv
+        void tailBasisAt(Size iv, Real tc, Real* B) const;
+        //! calls f(b, date) for each business day in order
         template <class F>
-        void forEachEntry(Size b, bool effr, F f) const;
-        std::vector<Real> rowRates(bool effr, const Array& x) const;
+        void forEachBusinessDay(F f) const;
         void buildPenalties(const Matrix& curvatureFactor, Size nSpline);
+        void buildTailPolynomials();
 
         Date reference_, switch_;
         Calendar calendar_;
         FomcStepCurveConfig config_;
         bool withEffr_;
-        std::vector<Date> decisions_, effective_, bdays_, nodeDates_, spreadKnots_;
+        std::vector<Date> decisions_, effective_, nodeDates_, spreadKnots_;
         //! calendar days from the reference date to the curve's end
-        Size nDays_;
-        std::vector<std::uint32_t> calToB_;
-        std::vector<Size> nodeIndex_;
+        Size nDays_, nBusiness_;
+        //! business-day mask over the calendar days (bit k: reference + k)
+        std::vector<bool> isBusiness_;
+        mutable std::vector<Date> businessDaysCache_;
+        //! last business day of a month before the switch (its turn), by business index
+        std::vector<Size> turnDays_;
+        std::vector<Size> turnKinds_;
+        std::vector<std::uint32_t> nodeIndex_;
         std::vector<std::string> names_;
         std::pair<Size, Size> moves_, spread_, turns_, spline_;
-        SparseRows sofrRows_;
-        /* EFFR rows. Where a row differs from the SOFR row in at most one
-           column (beyond the switch: the final spread knot), effrMerged_ is
-           set and the stored row holds only that column's entry, if any,
-           which replaces or joins the SOFR entries at its column position;
-           otherwise the stored row is the full EFFR row. */
-        SparseRows effrRows_;
-        std::vector<bool> effrMerged_;
+        //! spread knots and tail spline knots, in days and years from the reference
+        std::vector<Real> knotDays_, splineKnots_;
+        Real tSwitch_;
+        //! per tail knot interval [a, b): the cubic (in years from a) of each of
+        //! its four nonzero basis functions, first index the interval
+        std::vector<Real> tailIntervalStart_;
+        std::vector<std::array<std::array<Real, 4>, 4> > tailPoly_;
+        std::vector<Size> tailFirstBasis_;
         //! fixed jumps, decimal: (business day, size), ascending, nonzero only
         std::vector<std::pair<Size, Real> > sofrJumps_;
         Matrix penalty_, tensionFactor_;
