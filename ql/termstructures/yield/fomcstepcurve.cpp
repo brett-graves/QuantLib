@@ -222,20 +222,18 @@ namespace QuantLib {
                                                  << " runs past QuantLib's last date "
                                                  << Date::maxDate());
         Date end = reference_ + static_cast<Integer>(cfg.curveYears * 365.25);
-        days_.reserve(static_cast<Size>(end - reference_) + 1);
+        nDays_ = static_cast<Size>(end - reference_) + 1;
         for (Date d = reference_; d <= end; ++d)
-            days_.push_back(d);
-        bdays_.reserve(days_.size());
-        for (const Date& d : days_)
             if (calendar_.isBusinessDay(d))
                 bdays_.push_back(d);
+        bdays_.shrink_to_fit();
         // Each calendar day reads the latest business day on or before it (the
         // first one before any): both lists are ascending, so one merge pass.
-        calToB_.reserve(days_.size());
-        for (Size k = 0, b = 0, last = 0; k < days_.size(); ++k) {
-            if (b < bdays_.size() && bdays_[b] == days_[k])
+        calToB_.reserve(nDays_);
+        for (Size k = 0, b = 0, last = 0; k < nDays_; ++k) {
+            if (b < bdays_.size() && bdays_[b] == reference_ + static_cast<Date::serial_type>(k))
                 last = b++;
-            calToB_.push_back(last);
+            calToB_.push_back(static_cast<std::uint32_t>(last));
         }
 
         // A decision moves the next business day's fixing.
@@ -293,6 +291,8 @@ namespace QuantLib {
         // column order: a 150y curve has ~38k rows, too many for a map each.
         Size nb = bdays_.size();
         Size nCols = spline_.second;
+        QL_REQUIRE(nCols <= 0xFFFF,
+                   "FomcStepParametrisation: " << nCols << " parameters exceed the row index width");
         std::vector<Real> kd;
         for (const Date& d : knotDates)
             kd.push_back(static_cast<Real>(d - reference_));
@@ -315,15 +315,7 @@ namespace QuantLib {
         }
 
         std::vector<Real> sofr(nCols, 0.0), effr(nCols, 0.0);
-        auto keep = [nCols](std::vector<Real>& acc, Row& row) {
-            for (Size c = 0; c < nCols; ++c) {
-                if (acc[c] != 0.0)
-                    row.emplace_back(c, acc[c]);
-                acc[c] = 0.0;
-            }
-        };
-        sofrRows_.resize(nb);
-        effrRows_.resize(nb);
+        effrMerged_.assign(nb, false);
         for (Size i = 0; i < nb; ++i) {
             const Date& b = bdays_[i];
             Real tb = (b - reference_) / 365.0;
@@ -370,15 +362,37 @@ namespace QuantLib {
             }
             for (const auto& term : turnTerms[i])
                 sofr[term.first] += term.second;
-            keep(sofr, sofrRows_[i]);
-            keep(effr, effrRows_[i]);
+            sofrRows_.append(sofr);
+            // The EFFR row as a patch of the SOFR row when they differ in at
+            // most one column and the EFFR entry there is nonzero (kept): the
+            // merge in forEachEntry then yields exactly the EFFR nonzeros.
+            Size nDiff = 0, diffCol = 0;
+            for (Size c = 0; c < nCols && nDiff < 2; ++c)
+                if (sofr[c] != effr[c]) {
+                    ++nDiff;
+                    diffCol = c;
+                }
+            if (nDiff == 0 || (nDiff == 1 && effr[diffCol] != 0.0)) {
+                effrMerged_[i] = true;
+                for (Size c = 0; c < nCols; ++c)
+                    if (c != diffCol || nDiff == 0)
+                        effr[c] = 0.0;
+            }
+            effrRows_.append(effr);
+            std::fill(sofr.begin(), sofr.end(), 0.0);
+            std::fill(effr.begin(), effr.end(), 0.0);
+        }
+        for (auto* rows : {&sofrRows_, &effrRows_}) {
+            rows->start.shrink_to_fit();
+            rows->cols.shrink_to_fit();
+            rows->vals.shrink_to_fit();
         }
 
         // Fixed jumps: constants on the SOFR path inside the step region.
         QL_REQUIRE(cfg.jumpDates.size() == cfg.jumpBp.size(),
                    "FomcStepCurveConfig: " << cfg.jumpDates.size() << " jump dates for "
                                            << cfg.jumpBp.size() << " jump sizes");
-        sofrJump_.assign(bdays_.size(), 0.0);
+        std::vector<Real> sofrJump(bdays_.size(), 0.0);
         for (Size j = 0; j < cfg.jumpDates.size(); ++j) {
             const Date& d = cfg.jumpDates[j];
             if (d < reference_ || d >= switch_)
@@ -386,8 +400,11 @@ namespace QuantLib {
             auto it = std::lower_bound(bdays_.begin(), bdays_.end(), d);
             QL_REQUIRE(it != bdays_.end() && *it == d,
                        "FomcStepCurveConfig: jump date " << d << " is not a business day of the curve");
-            sofrJump_[it - bdays_.begin()] += cfg.jumpBp[j] / 1e4;
+            sofrJump[it - bdays_.begin()] += cfg.jumpBp[j] / 1e4;
         }
+        for (Size b = 0; b < sofrJump.size(); ++b)
+            if (sofrJump[b] != 0.0)
+                sofrJumps_.emplace_back(b, sofrJump[b]);
 
         // int S''^2 on the spline as its square-root factor R (R'R = Gram).
         const Size nq = 4000;
@@ -421,16 +438,16 @@ namespace QuantLib {
         // every tailNodeDays beyond it.
         Size iSwitch = static_cast<Size>(switch_ - reference_);
         std::set<Size> nodes = {0};
-        for (Size i = 1; i <= iSwitch && i < days_.size(); ++i)
-            if (sofrRows_[calToB_[i]] != sofrRows_[calToB_[i - 1]] ||
-                sofrJump_[calToB_[i]] != sofrJump_[calToB_[i - 1]])
+        for (Size i = 1; i <= iSwitch && i < nDays_; ++i)
+            if (!sofrRows_.sameRow(calToB_[i], calToB_[i - 1]) ||
+                sofrJump[calToB_[i]] != sofrJump[calToB_[i - 1]])
                 nodes.insert(i);
-        for (Size i = iSwitch; i < days_.size(); i += cfg.tailNodeDays)
+        for (Size i = iSwitch; i < nDays_; i += cfg.tailNodeDays)
             nodes.insert(i);
-        nodes.insert(days_.size() - 1);
+        nodes.insert(nDays_ - 1);
         nodeIndex_.assign(nodes.begin(), nodes.end());
         for (Size i : nodeIndex_)
-            nodeDates_.push_back(days_[i]);
+            nodeDates_.push_back(reference_ + static_cast<Date::serial_type>(i));
 
         buildPenalties(curvatureFactor, nSpline);
     }
@@ -503,25 +520,77 @@ namespace QuantLib {
         QL_ENSURE(r == rows, "FomcStepParametrisation: penalty rows " << r << " != " << rows);
     }
 
-    std::vector<Real> FomcStepParametrisation::rowRates(const std::vector<Row>& rows,
-                                                        const Array& x) const {
+    void FomcStepParametrisation::SparseRows::append(const std::vector<Real>& dense) {
+        for (Size c = 0; c < dense.size(); ++c)
+            if (dense[c] != 0.0) {
+                cols.push_back(static_cast<std::uint16_t>(c));
+                vals.push_back(dense[c]);
+            }
+        QL_REQUIRE(cols.size() <= 0xFFFFFFFFu,
+                   "FomcStepParametrisation: too many row entries");
+        start.push_back(static_cast<std::uint32_t>(cols.size()));
+    }
+
+    bool FomcStepParametrisation::SparseRows::sameRow(Size i, Size j) const {
+        Size a = start[i], n = start[i + 1] - a, b = start[j];
+        if (start[j + 1] - b != n)
+            return false;
+        for (Size k = 0; k < n; ++k)
+            if (cols[a + k] != cols[b + k] || vals[a + k] != vals[b + k])
+                return false;
+        return true;
+    }
+
+    template <class F>
+    void FomcStepParametrisation::forEachEntry(Size b, bool effr, F f) const {
+        if (!effr || !effrMerged_[b]) {
+            const SparseRows& rows = effr ? effrRows_ : sofrRows_;
+            for (Size k = rows.start[b]; k < rows.start[b + 1]; ++k)
+                f(rows.cols[k], rows.vals[k]);
+            return;
+        }
+        // SOFR row with the EFFR patch (at most one entry) merged in by column.
+        Size p = effrRows_.start[b];
+        bool pending = p < effrRows_.start[b + 1];
+        Size pc = pending ? effrRows_.cols[p] : 0;
+        for (Size k = sofrRows_.start[b]; k < sofrRows_.start[b + 1]; ++k) {
+            Size c = sofrRows_.cols[k];
+            if (pending && c >= pc) {
+                f(pc, effrRows_.vals[p]);
+                pending = false;
+                if (c == pc)
+                    continue;
+            }
+            f(c, sofrRows_.vals[k]);
+        }
+        if (pending)
+            f(pc, effrRows_.vals[p]);
+    }
+
+    std::vector<Real> FomcStepParametrisation::rowRates(bool effr, const Array& x) const {
         QL_REQUIRE(x.size() == size(),
                    "FomcStepParametrisation: " << x.size() << " parameters for " << size());
-        std::vector<Real> r(rows.size(), 0.0);
-        for (Size i = 0; i < rows.size(); ++i) {
+        std::vector<Real> r(bdays_.size(), 0.0);
+        for (Size i = 0; i < r.size(); ++i) {
             Real v = 0.0;
-            for (const auto& cw : rows[i])
-                v += cw.second * x[cw.first];
+            forEachEntry(i, effr, [&](Size c, Real w) { v += w * x[c]; });
             r[i] = v / 1e4;
         }
         return r;
     }
 
     std::vector<Real> FomcStepParametrisation::rates(const Array& x, bool effr) const {
-        std::vector<Real> r = rowRates(effr ? effrRows_ : sofrRows_, x);
-        if (!effr)
-            for (Size i = 0; i < r.size(); ++i)
-                r[i] += sofrJump_[i];
+        std::vector<Real> r = rowRates(effr, x);
+        if (!effr) {
+            // Every day gets its jump, zero where none, as a dense jump vector would.
+            auto jump = sofrJumps_.begin();
+            for (Size i = 0; i < r.size(); ++i) {
+                Real j = 0.0;
+                if (jump != sofrJumps_.end() && jump->first == i)
+                    j = (jump++)->second;
+                r[i] += j;
+            }
+        }
         return r;
     }
 
@@ -532,7 +601,7 @@ namespace QuantLib {
         out.reserve(nodeIndex_.size());
         Real logDf = 0.0;
         Size next = 0;
-        for (Size i = 0; i < days_.size() && next < nodeIndex_.size(); ++i) {
+        for (Size i = 0; i < nDays_ && next < nodeIndex_.size(); ++i) {
             if (nodeIndex_[next] == i) {
                 out.push_back(std::exp(logDf));
                 ++next;
@@ -548,7 +617,7 @@ namespace QuantLib {
         Matrix out(nodeIndex_.size(), n, 0.0);
         std::vector<Real> cum(n, 0.0);
         Size next = 0;
-        for (Size i = 0; i < days_.size() && next < nodeIndex_.size(); ++i) {
+        for (Size i = 0; i < nDays_ && next < nodeIndex_.size(); ++i) {
             if (nodeIndex_[next] == i) {
                 for (Size j = 0; j < n; ++j)
                     out[next][j] = -cum[j];
@@ -556,8 +625,7 @@ namespace QuantLib {
             }
             Real rb = r[calToB_[i]];
             Real w = 1.0 / (360.0 * (1.0 + rb / 360.0)) / 1e4;
-            for (const auto& cw : sofrRows_[calToB_[i]])
-                cum[cw.first] += w * cw.second;
+            forEachEntry(calToB_[i], false, [&](Size c, Real v) { cum[c] += w * v; });
         }
         return out;
     }

@@ -30,6 +30,7 @@
 #include <ql/termstructures/yield/discountcurve.hpp>
 #include <ql/termstructures/yield/ratehelpers.hpp>
 #include <ql/time/calendar.hpp>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -153,20 +154,44 @@ namespace QuantLib {
         Array initialGuess(Real overnightBp) const;
 
       private:
-        typedef std::vector<std::pair<Size, Real> > Row;
-        std::vector<Real> rowRates(const std::vector<Row>& rows, const Array& x) const;
+        /* Sparse rate rows, one per business day, stored compressed (CSR):
+           row i's entries are cols[start[i]..start[i+1]) and the matching
+           vals, in column order. A 150y curve has ~38k rows of ~4 entries,
+           so one heap vector per row would cost several times the data. */
+        struct SparseRows {
+            std::vector<std::uint32_t> start = {0};
+            std::vector<std::uint16_t> cols;
+            std::vector<Real> vals;
+            void append(const std::vector<Real>& dense);
+            bool sameRow(Size i, Size j) const;
+        };
+        //! calls f(column, weight) for row b's entries in column order
+        template <class F>
+        void forEachEntry(Size b, bool effr, F f) const;
+        std::vector<Real> rowRates(bool effr, const Array& x) const;
         void buildPenalties(const Matrix& curvatureFactor, Size nSpline);
 
         Date reference_, switch_;
         Calendar calendar_;
         FomcStepCurveConfig config_;
         bool withEffr_;
-        std::vector<Date> decisions_, effective_, days_, bdays_, nodeDates_, spreadKnots_;
-        std::vector<Size> calToB_, nodeIndex_;
+        std::vector<Date> decisions_, effective_, bdays_, nodeDates_, spreadKnots_;
+        //! calendar days from the reference date to the curve's end
+        Size nDays_;
+        std::vector<std::uint32_t> calToB_;
+        std::vector<Size> nodeIndex_;
         std::vector<std::string> names_;
         std::pair<Size, Size> moves_, spread_, turns_, spline_;
-        std::vector<Row> sofrRows_, effrRows_;
-        std::vector<Real> sofrJump_;  // fixed jump per business day, decimal
+        SparseRows sofrRows_;
+        /* EFFR rows. Where a row differs from the SOFR row in at most one
+           column (beyond the switch: the final spread knot), effrMerged_ is
+           set and the stored row holds only that column's entry, if any,
+           which replaces or joins the SOFR entries at its column position;
+           otherwise the stored row is the full EFFR row. */
+        SparseRows effrRows_;
+        std::vector<bool> effrMerged_;
+        //! fixed jumps, decimal: (business day, size), ascending, nonzero only
+        std::vector<std::pair<Size, Real> > sofrJumps_;
         Matrix penalty_, tensionFactor_;
         Array penaltyOffset_;
     };
