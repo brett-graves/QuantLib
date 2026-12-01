@@ -271,7 +271,9 @@ namespace QuantLib {
         const Array& residualsBp() const { return residualBp_; }
         const Matrix& covariance() const { return covariance_; }
         const Matrix& dxdq() const { return dxdq_; }
-        const Matrix& dLogDiscountDq() const { return dLogDfDq_; }
+        /*! d log DF(node) / dq at the solution: the nodes' response to every
+            mark. Formed on first use (nodes x targets), not kept per fit. */
+        const Matrix& dLogDiscountDq() const;
         const Matrix& quoteJacobian() const { return jacobian_; }
         std::vector<std::string> outsideBand() const;
         Real cost() const { return cost_; }
@@ -299,7 +301,8 @@ namespace QuantLib {
         std::vector<ext::shared_ptr<SimpleQuote> > syntheticQuotes_;
         ext::shared_ptr<FomcStepNodeCurve> sofr_, effr_;
         Array x_, shown_, residualBp_;
-        Matrix covariance_, dxdq_, dLogDfDq_, jacobian_;
+        Matrix covariance_, dxdq_, jacobian_;
+        mutable Matrix dLogDfDq_;  // empty until dLogDiscountDq() is asked for
         Real cost_ = 0.0;
         Size outerSteps_ = 0;
     };

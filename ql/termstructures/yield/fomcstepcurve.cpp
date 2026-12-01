@@ -1046,7 +1046,7 @@ namespace QuantLib {
             for (Size j = 0; j < n; ++j)
                 JeT[j][i] = Je[i][j] / (hw[i] * hw[i]);
         dxdq_ = covariance_ * JeT;
-        dLogDfDq_ = param_->dLogDiscountDx(x) * dxdq_;
+        dLogDfDq_ = Matrix();  // formed from x_ and dxdq_ when asked for
         jacobian_ = Je;
         x_ = x;
         residualBp_ = e;
@@ -1063,6 +1063,12 @@ namespace QuantLib {
             }
         }
         cost_ = 0.5 * c;
+    }
+
+    const Matrix& FomcStepFit::dLogDiscountDq() const {
+        if (dLogDfDq_.empty() && !dxdq_.empty())
+            dLogDfDq_ = param_->dLogDiscountDx(x_) * dxdq_;
+        return dLogDfDq_;
     }
 
     void FomcStepFit::setHalfWidthsBp(const std::vector<Real>& halfWidthsBp) {
