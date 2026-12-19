@@ -83,12 +83,33 @@ namespace QuantLib {
 
     void FdBlackScholesStripEngine::solve(const GroupKey& key,
                                           Group& group) const {
+        // The operator does not depend on the exercise type, so a sibling
+        // group of the other exercise type with the same options in the
+        // same order (the mesh takes the strikes in that order) is rolled
+        // back in the same run, American columns first.
+        Group* sibling = nullptr;
+        const auto other = groups_.find(GroupKey(
+            key.first, key.second == Exercise::American ?
+                           Exercise::European : Exercise::American));
+        if (other != groups_.end() && !other->second.valid
+            && other->second.options == group.options)
+            sibling = &other->second;
+
+        const bool american = key.second == Exercise::American;
         const Time maturity = process_->time(key.first);
         std::vector<ext::shared_ptr<StrikedTypePayoff> > payoffs;
         std::vector<Real> strikes;
         for (const auto& o : group.options) {
             payoffs.push_back(ext::make_shared<PlainVanillaPayoff>(o.first, o.second));
             strikes.push_back(o.second);
+        }
+        const Size nOptions = payoffs.size();
+        std::vector<bool> americanColumns(nOptions, sibling == nullptr && american);
+        if (sibling != nullptr) {
+            const std::vector<ext::shared_ptr<StrikedTypePayoff> > copy(payoffs);
+            payoffs.insert(payoffs.end(), copy.begin(), copy.end());
+            americanColumns.assign(2*nOptions, false);
+            std::fill(americanColumns.begin(), americanColumns.begin() + nOptions, true);
         }
         const Size tGrid = std::max<Size>(
             tGrid_, static_cast<Size>(std::lround(minStepsPerYear_ * maturity)));
@@ -98,13 +119,38 @@ namespace QuantLib {
                 mesherScaleFactor_, mesherEps_, spotConcentrationDensity_,
                 coreStdDevs_, coreFraction_);
         const FdmBlackScholesStripSolver solver(
-            process_, key.first, payoffs, key.second == Exercise::American,
+            process_, key.first, payoffs, americanColumns,
             dividends_, mesher, tGrid, illegalLocalVolOverwrite_, stoppingTimes_,
             true, dampingSteps_);
-        group.results = solver.solve();
-        group.valid = true;
+        const FdmBlackScholesStripResults all = solver.solve();
         ++solveCount_;
-        illegalLocalVolCount_ = group.results.illegalLocalVolCount;
+        illegalLocalVolCount_ = all.illegalLocalVolCount;
+
+        if (sibling == nullptr) {
+            group.results = all;
+            group.valid = true;
+            return;
+        }
+        // the American block is the first nOptions columns
+        Group& americanGroup = american ? group : *sibling;
+        Group& europeanGroup = american ? *sibling : group;
+        const auto block = [&](Size from) {
+            FdmBlackScholesStripResults out;
+            const auto cut = [&](const std::vector<Real>& v) {
+                return std::vector<Real>(v.begin() + from,
+                                         v.begin() + from + nOptions);
+            };
+            out.value = cut(all.value);
+            out.delta = cut(all.delta);
+            out.gamma = cut(all.gamma);
+            out.theta = cut(all.theta);
+            out.illegalLocalVolCount = all.illegalLocalVolCount;
+            return out;
+        };
+        americanGroup.results = block(0);
+        europeanGroup.results = block(nOptions);
+        americanGroup.valid = true;
+        europeanGroup.valid = true;
     }
 
     FdmBlackScholesStripResults FdBlackScholesStripEngine::results(

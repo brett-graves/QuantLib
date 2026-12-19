@@ -99,6 +99,26 @@ namespace QuantLib {
             bool exactCellAverage = false,
             Size dampingSteps = 0);
 
+        /*! As above with one exercise flag per payoff, so that American
+            and European payoffs of one expiry share a rollback: the
+            operator, which does not depend on the payoff, is built once
+            per step and each column is exactly what a rollback of that
+            exercise type alone computes for it.  The American payoffs
+            must come first.
+        */
+        FdmBlackScholesStripSolver(
+            ext::shared_ptr<GeneralizedBlackScholesProcess> process,
+            const Date& maturityDate,
+            std::vector<ext::shared_ptr<StrikedTypePayoff> > payoffs,
+            const std::vector<bool>& american,
+            DividendSchedule dividends,
+            ext::shared_ptr<Fdm1dMesher> mesher,
+            Size tGrid,
+            Real illegalLocalVolOverwrite = -Null<Real>(),
+            std::vector<Time> stoppingTimes = {},
+            bool exactCellAverage = false,
+            Size dampingSteps = 0);
+
         FdmBlackScholesStripResults solve() const;
 
         /*! The strip mesh on the union over \p strikes of
@@ -142,7 +162,7 @@ namespace QuantLib {
         ext::shared_ptr<GeneralizedBlackScholesProcess> process_;
         Date maturityDate_;
         std::vector<ext::shared_ptr<StrikedTypePayoff> > payoffs_;
-        bool american_;
+        Size americanColumns_;
         DividendSchedule dividends_;
         ext::shared_ptr<Fdm1dMesher> mesher_;
         Size tGrid_;

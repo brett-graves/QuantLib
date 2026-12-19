@@ -41,6 +41,12 @@ namespace QuantLib {
         the group reads the cached results.  Any notification from the
         process invalidates every group.
 
+        When the American and European groups of an expiry hold the same
+        options in the same order, they are solved in one rollback: the
+        operator is built once per step and the American constraint acts
+        on the American columns only, so every column is what a rollback
+        of its own group computes.
+
         Declare a chain with declare() before pricing it.  An option that
         was not declared still prices: it joins its group, and the group
         is solved again.
@@ -98,7 +104,7 @@ namespace QuantLib {
         void calculate() const override;
         void update() override;
 
-        //! strip solves run so far
+        //! strip rollbacks run so far; one that solves two groups counts once
         Size solveCount() const { return solveCount_; }
         //! local-vol points overwritten in the last strip solve
         Size illegalLocalVolCount() const { return illegalLocalVolCount_; }

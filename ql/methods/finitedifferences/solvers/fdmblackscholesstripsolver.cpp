@@ -61,10 +61,11 @@ namespace QuantLib {
             }
         }
 
-        // FdmAmericanStepCondition: a = max(a, exercise)
+        // FdmAmericanStepCondition: a = max(a, exercise), on the first
+        // americanColumns columns
         QL_COLUMN_KERNEL
-        void americanMax(Matrix& a, const Matrix& exercise) {
-            const Size m = a.columns();
+        void americanMax(Matrix& a, const Matrix& exercise, Size americanColumns) {
+            const Size m = americanColumns;
             for (Size i=0; i < a.rows(); ++i) {
                 const Real* __restrict e = exercise.row_begin(i);
                 Real* __restrict v = a.row_begin(i);
@@ -124,10 +125,10 @@ namespace QuantLib {
                 std::vector<Real> spots,
                 std::vector<std::pair<Time, ext::shared_ptr<Dividend> > > dividends,
                 Matrix exercise,
-                bool american,
+                Size americanColumns,
                 Time snapshotTime)
             : s_(std::move(spots)), dividends_(std::move(dividends)),
-              exercise_(std::move(exercise)), american_(american),
+              exercise_(std::move(exercise)), americanColumns_(americanColumns),
               snapshotTime_(snapshotTime) {
                 jumps_.reserve(dividends_.size());
                 for (const auto& d : dividends_)
@@ -144,8 +145,8 @@ namespace QuantLib {
                         break;
                     }
                 }
-                if (american_)
-                    americanMax(a, exercise_);
+                if (americanColumns_ > 0)
+                    americanMax(a, exercise_, americanColumns_);
                 if (t == snapshotTime_)
                     snapshot_ = a;
             }
@@ -158,7 +159,7 @@ namespace QuantLib {
             // FdmDividendHandler's jump, one per dividend (chloride #593)
             std::vector<detail::FdmDividendJump> jumps_;
             const Matrix exercise_;
-            const bool american_;
+            const Size americanColumns_;
             const Time snapshotTime_;
             mutable Matrix snapshot_;
         };
@@ -280,8 +281,27 @@ namespace QuantLib {
         std::vector<Time> stoppingTimes,
         bool exactCellAverage,
         Size dampingSteps)
+    : FdmBlackScholesStripSolver(
+          std::move(process), maturityDate, payoffs,
+          std::vector<bool>(payoffs.size(), american),
+          std::move(dividends), std::move(mesher), tGrid,
+          illegalLocalVolOverwrite, std::move(stoppingTimes),
+          exactCellAverage, dampingSteps) {}
+
+    FdmBlackScholesStripSolver::FdmBlackScholesStripSolver(
+        ext::shared_ptr<GeneralizedBlackScholesProcess> process,
+        const Date& maturityDate,
+        std::vector<ext::shared_ptr<StrikedTypePayoff> > payoffs,
+        const std::vector<bool>& american,
+        DividendSchedule dividends,
+        ext::shared_ptr<Fdm1dMesher> mesher,
+        Size tGrid,
+        Real illegalLocalVolOverwrite,
+        std::vector<Time> stoppingTimes,
+        bool exactCellAverage,
+        Size dampingSteps)
     : process_(std::move(process)), maturityDate_(maturityDate),
-      payoffs_(std::move(payoffs)), american_(american),
+      payoffs_(std::move(payoffs)), americanColumns_(0),
       dividends_(std::move(dividends)), mesher_(std::move(mesher)),
       tGrid_(tGrid), illegalLocalVolOverwrite_(illegalLocalVolOverwrite),
       stoppingTimes_(std::move(stoppingTimes)),
@@ -289,6 +309,15 @@ namespace QuantLib {
         QL_REQUIRE(process_, "null process");
         QL_REQUIRE(mesher_, "null mesher");
         QL_REQUIRE(!payoffs_.empty(), "no payoffs given");
+        QL_REQUIRE(american.size() == payoffs_.size(),
+                   american.size() << " exercise flags for "
+                   << payoffs_.size() << " payoffs");
+        // the American condition runs over a leading block of columns
+        while (americanColumns_ < american.size() && american[americanColumns_])
+            ++americanColumns_;
+        for (Size j=americanColumns_; j < american.size(); ++j)
+            QL_REQUIRE(!american[j],
+                       "American payoffs must precede European ones");
         for (const auto& p : payoffs_) {
             QL_REQUIRE(p, "null payoff");
             QL_REQUIRE(!exactCellAverage_
@@ -351,7 +380,7 @@ namespace QuantLib {
         stops.insert(snapshotTime);
 
         const StripStepCondition condition(
-            spots, dividends, exercise, american_, snapshotTime);
+            spots, dividends, exercise, americanColumns_, snapshotTime);
 
         const auto op = ext::make_shared<FdmBlackScholesOp>(
             mesher, process_, payoffs_.front()->strike(),
@@ -404,7 +433,7 @@ namespace QuantLib {
             const MonotonicCubicNaturalSpline spline(x.begin(), x.end(), column.begin());
             results.value[j] = spline(x0);
             const std::pair<Real, Real> d = regionDerivatives(
-                spots, column, exercise, j, i0, american_);
+                spots, column, exercise, j, i0, j < americanColumns_);
             results.delta[j] = d.first;
             results.gamma[j] = d.second;
             const MonotonicCubicNaturalSpline thetaSpline(
