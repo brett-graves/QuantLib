@@ -100,7 +100,7 @@ namespace QuantLib {
         clock itself; discount(t) = base(n + t) / base(n), with n the
         current instant on the base curve's clock (its reference date at or
         before the instant, or continued backward at its first day's forward
-        rate over at most four days).  The base day counter must be Actual/N. */
+        rate over at most five days).  The base day counter must be Actual/N. */
     class IntradayYieldTermStructure : public YieldTermStructure {
       public:
         IntradayYieldTermStructure(Handle<YieldTermStructure> base,
@@ -156,7 +156,8 @@ namespace QuantLib {
             const Rate f0 = -std::log(base_->discount(day, true)) / day;
             return std::exp(-f0 * x);
         }
-        static constexpr Time maxGap_ = 4.0 / 365.0;  // a long weekend
+        // A long weekend (four days) after a half-day close: on the pillar axis now sits (regular close - early close) further back, 4 days 3 hours from a Thursday half day to Monday.
+        static constexpr Time maxGap_ = 5.0 / 365.0;
 
         Handle<YieldTermStructure> base_;
         Handle<Quote> now_;
